@@ -51,6 +51,8 @@ object Snap {
 
         fun facing(m: Room, exclude: V?): Hit? {
             var best: Hit? = null
+            // Rooms dropped onto each other are always pushed apart, however deep the overlap.
+            val overlapping = others.filter { Geo.polygonsOverlap(m.points, it.points) }.toSet()
             for (i in m.points.indices) {
                 val nm = outward(m, i)
                 if (exclude != null && abs(nm dot exclude) > 0.1f) continue
@@ -64,7 +66,8 @@ object Snap {
                     if (max(t1, t2) <= 1f || minOf(t1, t2) >= len - 1f) continue // must really face each other, not just a corner
                     val gap = max(m.thicknessOf(i), o.thicknessOf(j))
                     val corr = ((o.wallStart(j) - a) dot nm) - gap
-                    if (abs(corr) < threshold && (best == null || abs(corr) < abs(best.corr))) best = Hit(i, o, j, corr)
+                    val inReach = abs(corr) < threshold || (o in overlapping && corr < 0f)
+                    if (inReach && (best == null || abs(corr) < abs(best.corr))) best = Hit(i, o, j, corr)
                 }
             }
             return best
@@ -92,25 +95,67 @@ object Snap {
     }
 
     /**
-     * A dragged room corner: grid, then line up with corners of other rooms, either flush or one wall
-     * thickness away (so the wall between the rooms keeps its thickness).
+     * A dragged room corner. Grid first; then, if it is near a wall of another room, it keeps exactly
+     * one wall thickness (the thicker of the two walls) away from that wall; finally it lines up with
+     * corners of all rooms on the remaining axes, but never so that it ends up inside another room or
+     * its walls.
      */
     fun corner(room: Room, index: Int, raw: V, others: List<Room>, grid: Float, threshold: Float): Snapped<V> {
-        var x = (raw.x / grid).let { Math.round(it) * grid }
-        var y = (raw.y / grid).let { Math.round(it) * grid }
         val n = room.points.size
-        val own = max(room.thicknessOf(index), room.thicknessOf((index - 1 + n) % n))
-        val candidates = ArrayList<Pair<V, Float>>() // point, gap
-        room.points.forEachIndexed { k, p -> if (k != index) candidates += p to 0f }
-        for (o in others) {
-            val gap = max(own, o.thickness.maxOrNull() ?: 0f)
-            o.points.forEach { p -> candidates += p to 0f; candidates += p to gap; candidates += p to -gap }
-        }
+        val prev = (index - 1 + n) % n
+        val own = max(room.thicknessOf(index), room.thicknessOf(prev))
+        var p = V(Math.round(raw.x / grid) * grid, Math.round(raw.y / grid) * grid)
         val guides = ArrayList<Pair<V, V>>()
-        candidates.map { (p, g) -> p.x + g to p }.minByOrNull { abs(it.first - raw.x) }
-            ?.takeIf { abs(it.first - raw.x) < threshold }?.let { (cx, p) -> x = cx; guides += V(cx, p.y) to V(cx, raw.y) }
-        candidates.map { (p, g) -> p.y + g to p }.minByOrNull { abs(it.first - raw.y) }
-            ?.takeIf { abs(it.first - raw.y) < threshold }?.let { (cy, p) -> y = cy; guides += V(p.x, cy) to V(raw.x, cy) }
-        return Snapped(V(x, y), guides)
+
+        // 1. Keep the wall gap to the nearest neighbouring wall.
+        var wallNormal: V? = null
+        var best: Triple<Float, V, Pair<V, V>>? = null // |corr|, shift, wall
+        for (o in others) for (j in o.points.indices) {
+            val a = o.wallStart(j)
+            val u = o.wallDir(j)
+            val t = (raw - a) dot u
+            if (t < -threshold || t > o.wallLength(j) + threshold) continue
+            val out = outward(o, j)
+            // Only walls that one of this corner's own walls faces; its thickness sets the gap.
+            val mine = listOf(index, prev).firstOrNull { (outward(room, it) dot out) < -0.9f } ?: continue
+            val s = (raw - a) dot out // distance outside the other room's inner wall line
+            val gap = max(room.thicknessOf(mine), o.thicknessOf(j))
+            val corr = gap - s
+            val inReach = if (s < gap) s > -threshold else corr > -threshold // inside the wall: always out; beyond it: only nearby
+            if (inReach && (best == null || abs(corr) < best.first)) {
+                best = Triple(abs(corr), out * corr, a to o.wallEnd(j))
+            }
+        }
+        best?.let { (_, shift, wall) ->
+            // Apply only the part along the wall's normal, keep the grid position along the wall.
+            val nrm = shift.normalized()
+            p += nrm * (((raw + shift) - p) dot nrm)
+            wallNormal = nrm
+            guides += wall
+        }
+
+        fun insideSomething(q: V) = others.any { o ->
+            Geo.contains(o.points, q) || o.points.indices.any { j ->
+                val a = o.wallStart(j)
+                val t = (q - a) dot o.wallDir(j)
+                val s = (q - a) dot outward(o, j)
+                t > 0.5f && t < o.wallLength(j) - 0.5f && s > -0.5f && s < max(own, o.thicknessOf(j)) - 0.5f
+            }
+        }
+
+        // 2. Line up with other corners (flush), on axes not fixed by the wall gap.
+        val candidates = room.points.filterIndexed { k, _ -> k != index } + others.flatMap { it.points }
+        val lockX = wallNormal?.let { abs(it.x) > 0.7f } == true
+        val lockY = wallNormal?.let { abs(it.y) > 0.7f } == true
+        if (!lockX) candidates.minByOrNull { abs(it.x - raw.x) }?.takeIf { abs(it.x - raw.x) < threshold }?.let { c ->
+            val q = V(c.x, p.y)
+            if (!insideSomething(q)) { p = q; guides += V(c.x, c.y) to V(c.x, raw.y) }
+        }
+        if (!lockY) candidates.minByOrNull { abs(it.y - raw.y) }?.takeIf { abs(it.y - raw.y) < threshold }?.let { c ->
+            val q = V(p.x, c.y)
+            if (!insideSomething(q)) { p = q; guides += V(c.x, c.y) to V(raw.x, c.y) }
+        }
+        return Snapped(p, guides)
     }
+
 }

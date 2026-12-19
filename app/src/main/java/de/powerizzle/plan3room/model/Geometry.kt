@@ -28,6 +28,8 @@ data class V(val x: Float, val y: Float) {
 }
 
 object Geo {
+    private val PROBE_DIRS = (0 until 8).map { k -> V(1f, 0f).rotated(k * 45f) * 2f }
+
     /** Tolerance in cm used to treat "touching" as fine (furniture flush against a wall). */
     const val EPS = 0.5f
 
@@ -107,6 +109,30 @@ object Geo {
             if (d > mx) mx = d
         }
         return mn to mx
+    }
+
+    /** Proper crossing of segments a-b and c-d (touching ends or collinear overlap don't count). */
+    fun segmentsCross(a: V, b: V, c: V, d: V): Boolean {
+        val d1 = (b - a) cross (c - a)
+        val d2 = (b - a) cross (d - a)
+        val d3 = (d - c) cross (a - c)
+        val d4 = (d - c) cross (b - c)
+        return d1 * d2 < -1e-3f && d3 * d4 < -1e-3f
+    }
+
+    /** True if the two polygons (convex or not) share some area; touching edges don't count. */
+    fun polygonsOverlap(a: List<V>, b: List<V>): Boolean {
+        if (a.any { strictlyContains(b, it) } || b.any { strictlyContains(a, it) }) return true
+        for (i in a.indices) for (j in b.indices) {
+            if (segmentsCross(a[i], a[(i + 1) % a.size], b[j], b[(j + 1) % b.size])) return true
+        }
+        // Edges may only touch or run along each other (aligned rooms): probe just inside each
+        // corner and edge middle of one polygon and see if that spot is inside the other.
+        fun probes(p: List<V>) = p.indices.flatMap { i -> listOf(p[i], (p[i] + p[(i + 1) % p.size]) * 0.5f) }
+            .flatMap { q -> PROBE_DIRS.map { q + it } }
+            .filter { strictlyContains(p, it) }
+        return probes(a).any { strictlyContains(b, it) } || probes(b).any { strictlyContains(a, it) } ||
+            strictlyContains(b, centroid(a)) || strictlyContains(a, centroid(b))
     }
 
     /** Distance t along unit [dir] from [origin] at which the ray hits segment a-b, or null. */

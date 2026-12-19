@@ -192,4 +192,39 @@ class FitTest {
         assertFalse(back.room(2)!!.locked)
         assertTrue(back.item(5)!!.locked)
     }
+
+    // Shared wall set to 16 cm on both rooms: everything must keep 16, not the 12 cm default.
+    private fun pair16(): Pair<Room, Room> {
+        val a = Room.rectangle(1, "A", V(0f, 0f), 400f, 300f).let { it.copy(thickness = it.thickness.toMutableList().also { t -> t[1] = 16f }) }
+        val b = Room.rectangle(2, "B", V(412f, 0f), 400f, 300f).let { it.copy(thickness = it.thickness.toMutableList().also { t -> t[3] = 16f }) }
+        return a to b
+    }
+
+    @Test fun roomSnapUsesSetThicknessOfSharedWall() {
+        val (a, b) = pair16()
+        for (dx in listOf(-30f, -10f, 0f, 10f, 30f)) {
+            val moved = b.translated(V(dx, 0f))
+            val s = Snap.room(moved, listOf(a), 40f).value
+            assertEquals("dx=$dx", 16f, moved.points[0].x + s.x - 400f, 0.01f)
+        }
+    }
+
+    @Test fun roomDroppedDeepIntoAnotherIsPushedOut() {
+        val (a, b) = pair16()
+        val moved = b.translated(V(-150f, 0f)) // far past the snap distance, overlapping A
+        val s = Snap.room(moved, listOf(a), 40f).value
+        assertEquals(16f, moved.points[0].x + s.x - 400f, 0.01f)
+    }
+
+    @Test fun cornerKeepsSetThicknessNotFlush() {
+        val (a, b) = pair16()
+        // Drag B's top-left corner (index 0) to x 401: must stay 16 away from A's wall, not go flush to A's corner at 400.
+        for (x in listOf(395f, 401f, 410f, 420f)) {
+            val c = Snap.corner(b, 0, V(x, 3f), listOf(a), 5f, 20f)
+            assertEquals("x=$x", 416f, c.value.x, 0.01f)
+            assertEquals("x=$x", 0f, c.value.y, 0.01f) // still lines up with the top
+        }
+        // Pulled clearly away from the wall: no longer held at 16.
+        assertEquals(445f, Snap.corner(b, 0, V(445f, 3f), listOf(a), 5f, 20f).value.x, 0.01f)
+    }
 }

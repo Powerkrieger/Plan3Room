@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import de.powerizzle.plan3room.model.Fit
+import de.powerizzle.plan3room.model.DEFAULT_WALL
 import de.powerizzle.plan3room.model.Item
 import de.powerizzle.plan3room.model.Opening
 import de.powerizzle.plan3room.model.OpeningType
@@ -474,10 +475,12 @@ private fun LockButton(locked: Boolean, onToggle: () -> Unit, unlockLabel: Strin
  */
 fun examplePlan(): Plan {
     val ext = 30f
-    val int = 12f
+    val int = DEFAULT_WALL
+    val notch = 300f + int // where the living room's lower part starts, right of the bath
+    val bedX = 520f + int
     val living = Room(
         1, "Living",
-        listOf(V(0f, 0f), V(520f, 0f), V(520f, 420f), V(312f, 420f), V(312f, 300f), V(0f, 300f)),
+        listOf(V(0f, 0f), V(520f, 0f), V(520f, 420f), V(notch, 420f), V(notch, 300f), V(0f, 300f)),
         listOf(ext, int, ext, int, int, ext),
         openings = listOf(
             Opening.window(10, 0, 150f, 160f),
@@ -486,18 +489,18 @@ fun examplePlan(): Plan {
             Opening.door(13, 4, 100f, 80f).copy(swingInside = false), // into the bath
         ),
     )
-    val bedroom = Room.rectangle(2, "Bedroom", V(532f, 0f), 340f, 380f, ext).let { r ->
+    val bedroom = Room.rectangle(2, "Bedroom", V(bedX, 0f), 340f, 380f, ext).let { r ->
         r.copy(thickness = listOf(ext, ext, ext, int), openings = listOf(Opening.window(14, 1, 130f, 120f)))
     }
-    val bath = Room.rectangle(3, "Bath", V(0f, 312f), 300f, 200f, ext).let { r ->
+    val bath = Room.rectangle(3, "Bath", V(0f, 300f + int), 300f, 200f, ext).let { r ->
         r.copy(thickness = listOf(int, int, ext, ext), openings = listOf(Opening.window(15, 2, 120f, 60f).copy(sill = 120f, height = 80f)))
     }
     return Plan(
         rooms = listOf(living, bedroom, bath),
         items = listOf(
             Item(4, "Sofa 3-seat", 210f, 90f, 85f, V(45f, 150f), 270f, 0xFF6AA56B.toInt()),
-            Item(5, "Double bed", 160f, 200f, 45f, V(702f, 100f), 0f, 0xFF5C8DB8.toInt()),
-            Item(6, "Wardrobe", 150f, 60f, 220f, V(702f, 350f), 180f, 0xFF8D6E63.toInt()),
+            Item(5, "Double bed", 160f, 200f, 45f, V(bedX + 170f, 100f), 0f, 0xFF5C8DB8.toInt()),
+            Item(6, "Wardrobe", 150f, 60f, 220f, V(bedX + 170f, 350f), 180f, 0xFF8D6E63.toInt()),
             Item(7, "Dining table", 160f, 90f, 75f, V(410f, 200f), 90f, 0xFF8D6E63.toInt()),
         ),
     )
