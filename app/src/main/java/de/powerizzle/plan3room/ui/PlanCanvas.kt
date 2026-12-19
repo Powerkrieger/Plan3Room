@@ -123,14 +123,14 @@ fun PlanCanvas(
 
     fun hitVertex(plan: Plan, sel: Selection, pos: Offset): Pair<Room, Int>? {
         val rs = sel as? Selection.RoomSel ?: return null
-        val room = plan.room(rs.id) ?: return null
+        val room = plan.room(rs.id)?.takeIf { !it.locked } ?: return null
         val i = room.points.indices.minByOrNull { (camera.toScreen(room.points[it]) - pos).getDistance() } ?: return null
         return if ((camera.toScreen(room.points[i]) - pos).getDistance() < touch) room to i else null
     }
 
     fun hitEdgeMid(plan: Plan, sel: Selection, pos: Offset): Pair<Room, Int>? {
         val rs = sel as? Selection.RoomSel ?: return null
-        val room = plan.room(rs.id) ?: return null
+        val room = plan.room(rs.id)?.takeIf { !it.locked } ?: return null
         val i = room.points.indices.minByOrNull { (camera.toScreen(edgeMid(room, it)) - pos).getDistance() } ?: return null
         // Smaller than the corner handles so dragging a room near a wall doesn't grab them by accident.
         return if ((camera.toScreen(edgeMid(room, i)) - pos).getDistance() < touch * 0.6f) room to i else null
@@ -202,14 +202,16 @@ fun PlanCanvas(
         hitVertex(plan, sel, pos)?.let { (room, i) -> return Drag.MoveVertex(room.id, i, room.points[i]) }
         hitEdgeMid(plan, sel, pos)?.let { (room, i) -> return Drag.InsertVertex(room.id, i, edgeMid(room, i)) }
         hitOpening(plan, pos)?.let { (r, o) ->
+            if (r.locked) return Drag.Pan
             val g = r.openingGeo(o)!!
             return Drag.MoveOpening(r.id, o.id, along(r, o.wall, camera.toWorld(pos)) - along(r, o.wall, g.start))
         }
-        hitItem(plan, pos)?.let { return Drag.MoveItem(it.id, it.center) }
+        hitItem(plan, pos)?.let { return if (it.locked) Drag.Pan else Drag.MoveItem(it.id, it.center) }
         if (sel is Selection.RoomSel) {
             val room = plan.room(sel.id)
-            if (room != null && Geo.contains(room.points, camera.toWorld(pos))) {
-                val inside = plan.items.filter { Geo.contains(room.points, it.center) }.associate { it.id to it.center }
+            if (room != null && !room.locked && Geo.contains(room.points, camera.toWorld(pos))) {
+                // Furniture inside moves along, except pieces that are locked in place.
+                val inside = plan.items.filter { !it.locked && Geo.contains(room.points, it.center) }.associate { it.id to it.center }
                 return Drag.MoveRoom(room.id, room.points, inside)
             }
         }
@@ -407,7 +409,7 @@ fun PlanCanvas(
 
         for (room in plan.rooms) {
             val c = camera.toScreen(Geo.centroid(room.points))
-            drawLabel(textMeasurer, room.name, c - Offset(0f, 9f * dp), nameStyle, null)
+            drawLabel(textMeasurer, if (room.locked) "🔒 ${room.name}" else room.name, c - Offset(0f, 9f * dp), nameStyle, null)
             drawLabel(textMeasurer, "%.1f m²".format(room.area / 10000f), c + Offset(0f, 9f * dp), labelStyle, null)
         }
 
@@ -431,6 +433,13 @@ fun PlanCanvas(
             }
             drawPath(path, stroke, style = Stroke(width = if (item == selectedItem || !ok || warn) 3f * dp else 1f * dp))
             val c = camera.toScreen(item.center)
+            if (item.locked) {
+                // Padlock in the corner so it doesn't hide the name.
+                val corner = camera.toScreen(item.corners()[2])
+                val towardCenter = c - corner
+                val at = corner + towardCenter * (12f * dp / towardCenter.getDistance().coerceAtLeast(1f))
+                drawLabel(textMeasurer, "🔒", at, labelStyle.copy(fontSize = 10.sp), null)
+            }
             val minSide = minOf(item.width, item.depth) * camera.scale
             if (minSide > 22f * dp) {
                 val maxW = maxOf(item.width, item.depth) * camera.scale
@@ -475,7 +484,7 @@ fun PlanCanvas(
                 }
             }
         }
-        if (selectedRoom != null) {
+        if (selectedRoom != null && !selectedRoom.locked) {
             val selVertex = (selection as Selection.RoomSel).vertex
             selectedRoom.points.indices.forEach { i ->
                 val m = camera.toScreen(edgeMid(selectedRoom, i))

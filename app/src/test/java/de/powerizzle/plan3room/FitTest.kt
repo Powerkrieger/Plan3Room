@@ -181,4 +181,15 @@ class FitTest {
         val p = examplePlan().copy(name = "Neue Wohnung")
         assertEquals("Neue Wohnung", Plan.fromJson(p.toJson()).name)
     }
+
+    @Test fun lockStateSurvivesJson() {
+        val p = examplePlan().let { e ->
+            e.copy(rooms = e.rooms.map { it.copy(locked = it.id == 1L) }, items = e.items.map { it.copy(locked = it.id == 5L) })
+        }
+        val back = Plan.fromJson(p.toJson())
+        assertEquals(p, back)
+        assertTrue(back.room(1)!!.locked)
+        assertFalse(back.room(2)!!.locked)
+        assertTrue(back.item(5)!!.locked)
+    }
 }

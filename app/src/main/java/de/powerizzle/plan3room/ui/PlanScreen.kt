@@ -1,6 +1,9 @@
 package de.powerizzle.plan3room.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.Lock
+import android.widget.Toast
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.filled.Check
@@ -71,6 +74,7 @@ fun PlanScreen(store: PlanStore) {
     var placing by remember { mutableStateOf<OpeningType?>(null) }
     var plansOpen by remember { mutableStateOf(false) }
     val files = rememberPlanFiles(store)
+    val context = LocalContext.current
     val plan = store.plan
     val analysis = remember(plan) { Fit.analyze(plan) }
     val status = analysis.items
@@ -108,6 +112,21 @@ fun PlanScreen(store: PlanStore) {
                         DropdownMenuItem(text = { Text("Share plan…") }, onClick = { menuOpen = false; files.share(store.currentId) })
                         DropdownMenuItem(text = { Text("Import plan…") }, onClick = { menuOpen = false; files.import() })
                         HorizontalDivider()
+                        val allLocked = plan.rooms.isNotEmpty() && plan.rooms.all { it.locked }
+                        DropdownMenuItem(
+                            text = { Text(if (allLocked) "Unlock floor plan" else "Lock floor plan") },
+                            enabled = plan.rooms.isNotEmpty(),
+                            leadingIcon = { Icon(Icons.Default.Lock, null) },
+                            onClick = {
+                                menuOpen = false
+                                store.update { p -> p.copy(rooms = p.rooms.map { it.copy(locked = !allLocked) }) }
+                                Toast.makeText(
+                                    context,
+                                    if (allLocked) "Rooms can be changed again" else "All rooms, doors and windows are locked; furniture still moves",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                        )
                         DropdownMenuItem(text = { Text("Fit to screen") }, onClick = { menuOpen = false; camera.fit(plan.bounds(), fitPadding) })
                         DropdownMenuItem(text = { Text("Load example apartment") }, onClick = {
                             menuOpen = false
@@ -141,6 +160,10 @@ fun PlanScreen(store: PlanStore) {
                 onPlace = { roomId, wall, at ->
                     val type = placing ?: return@PlanCanvas
                     val room = plan.room(roomId) ?: return@PlanCanvas
+                    if (room.locked) {
+                        Toast.makeText(context, "${room.name} is locked. Unlock it to add doors or windows.", Toast.LENGTH_SHORT).show()
+                        return@PlanCanvas
+                    }
                     val id = plan.nextId()
                     val len = room.wallLength(wall)
                     val proto = if (type == OpeningType.DOOR) Opening.door(id, wall, 0f) else Opening.window(id, wall, 0f)
@@ -185,10 +208,11 @@ fun PlanScreen(store: PlanStore) {
                             onEdit = { dialog = DialogKind.EditItem },
                             onDuplicate = {
                                 val id = plan.nextId()
-                                store.update { p -> p.copy(items = p.items + item.copy(id = id, center = item.center + V(20f, 20f))) }
+                                store.update { p -> p.copy(items = p.items + item.copy(id = id, center = item.center + V(20f, 20f), locked = false)) }
                                 selection = Selection.ItemSel(id)
                             },
                             onDelete = { store.update { p -> p.copy(items = p.items.filter { it.id != item.id }) }; selection = Selection.None },
+                            onToggleLock = { store.update { p -> p.updateItem(item.id) { it.copy(locked = !it.locked) } } },
                         )
                     }
                     is Selection.RoomSel -> plan.room(current.id)?.let { room ->
@@ -201,6 +225,10 @@ fun PlanScreen(store: PlanStore) {
                                 selection = Selection.RoomSel(room.id)
                             },
                             onDelete = { store.update { p -> p.copy(rooms = p.rooms.filter { it.id != room.id }) }; selection = Selection.None },
+                            onToggleLock = {
+                                store.update { p -> p.updateRoom(room.id) { it.copy(locked = !it.locked) } }
+                                selection = Selection.RoomSel(room.id)
+                            },
                         )
                     }
                     is Selection.OpeningSel -> plan.room(current.roomId)?.let { room ->
@@ -213,6 +241,7 @@ fun PlanScreen(store: PlanStore) {
                                     store.update { p -> p.updateRoom(room.id) { r -> r.copy(openings = r.openings.filter { it.id != o.id }) } }
                                     selection = Selection.None
                                 },
+                                onUnlockRoom = { store.update { p -> p.updateRoom(room.id) { it.copy(locked = false) } } },
                             )
                         }
                     }
@@ -292,7 +321,9 @@ private fun ItemPanel(
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    onToggleLock: () -> Unit,
 ) {
+    val free = !item.locked
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -312,22 +343,32 @@ private fun ItemPanel(
                 Text(text, color = color, style = MaterialTheme.typography.labelLarge)
             }
             Text(
-                "${fmtCm(item.width)} × ${fmtCm(item.depth)} cm, height ${fmtCm(item.height)} cm · ${fmtCm(item.rotation)}°",
+                "${fmtCm(item.width)} × ${fmtCm(item.depth)} cm, height ${fmtCm(item.height)} cm · ${fmtCm(item.rotation)}°" +
+                    if (item.locked) " · locked in place" else "",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                TextButton(onClick = { onRotate(90f) }) { Text("↻90°") }
-                TextButton(onClick = { onRotate(15f) }) { Text("↻15°") }
-                TextButton(onClick = onEdit) { Text("Edit") }
+                LockButton(item.locked, onToggleLock)
+                TextButton(enabled = free, onClick = { onRotate(90f) }) { Text("↻90°") }
+                TextButton(enabled = free, onClick = { onRotate(15f) }) { Text("↻15°") }
+                TextButton(enabled = free, onClick = onEdit) { Text("Edit") }
                 TextButton(onClick = onDuplicate) { Text("Copy") }
-                TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                TextButton(enabled = free, onClick = onDelete) { Text("Delete", color = if (free) MaterialTheme.colorScheme.error else Color.Unspecified) }
             }
         }
     }
 }
 
 @Composable
-private fun RoomPanel(room: Room, vertex: Int?, onEdit: () -> Unit, onDeleteCorner: () -> Unit, onDelete: () -> Unit) {
+private fun RoomPanel(
+    room: Room,
+    vertex: Int?,
+    onEdit: () -> Unit,
+    onDeleteCorner: () -> Unit,
+    onDelete: () -> Unit,
+    onToggleLock: () -> Unit,
+) {
+    val free = !room.locked
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -335,13 +376,17 @@ private fun RoomPanel(room: Room, vertex: Int?, onEdit: () -> Unit, onDeleteCorn
                 Text("%.2f m²".format(room.area / 10000f), style = MaterialTheme.typography.labelLarge)
             }
             Text(
-                "Drag the room or its corners. Tap ＋ on a wall to add a corner.",
+                if (free) "Drag the room or its corners. Tap ＋ on a wall to add a corner."
+                else "Locked: walls, corners, doors and windows stay as they are.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onEdit) { Text("Edit walls") }
-                TextButton(enabled = vertex != null && room.points.size > 3, onClick = onDeleteCorner) { Text("Delete corner") }
-                TextButton(onClick = onDelete) { Text("Delete room", color = MaterialTheme.colorScheme.error) }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp)) {
+                LockButton(room.locked, onToggleLock)
+                TextButton(enabled = free, onClick = onEdit) { Text("Edit walls") }
+                TextButton(enabled = free && vertex != null && room.points.size > 3, onClick = onDeleteCorner) { Text("Delete corner") }
+                TextButton(enabled = free, onClick = onDelete) {
+                    Text("Delete room", color = if (free) MaterialTheme.colorScheme.error else Color.Unspecified)
+                }
             }
         }
     }
@@ -355,8 +400,10 @@ private fun OpeningPanel(
     onChange: ((Opening) -> Opening) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onUnlockRoom: () -> Unit,
 ) {
     val isDoor = o.type == OpeningType.DOOR
+    val free = !room.locked
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -374,13 +421,29 @@ private fun OpeningPanel(
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp)) {
+                if (!free) LockButton(locked = true, onToggle = onUnlockRoom, unlockLabel = "Unlock room")
                 if (isDoor) {
-                    TextButton(onClick = { onChange { it.copy(hingeAtStart = !it.hingeAtStart) } }) { Text("Flip hinge") }
-                    TextButton(onClick = { onChange { it.copy(swingInside = !it.swingInside) } }) { Text("Swing in/out") }
+                    TextButton(enabled = free, onClick = { onChange { it.copy(hingeAtStart = !it.hingeAtStart) } }) { Text("Flip hinge") }
+                    TextButton(enabled = free, onClick = { onChange { it.copy(swingInside = !it.swingInside) } }) { Text("Swing in/out") }
                 }
-                TextButton(onClick = onEdit) { Text("Edit") }
-                TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                TextButton(enabled = free, onClick = onEdit) { Text("Edit") }
+                TextButton(enabled = free, onClick = onDelete) {
+                    Text("Delete", color = if (free) MaterialTheme.colorScheme.error else Color.Unspecified)
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun LockButton(locked: Boolean, onToggle: () -> Unit, unlockLabel: String = "Unlock") {
+    if (locked) {
+        FilledTonalButton(onClick = onToggle, contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Icon(Icons.Default.Lock, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(unlockLabel)
+        }
+    } else {
+        TextButton(onClick = onToggle) {
+            Icon(Icons.Default.Lock, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Lock")
         }
     }
 }

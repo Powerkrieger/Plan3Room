@@ -58,6 +58,8 @@ data class Room(
     val thickness: List<Float> = List(points.size) { DEFAULT_WALL },
     val height: Float = DEFAULT_CEILING,
     val openings: List<Opening> = emptyList(),
+    /** Locked rooms (walls, corners, doors and windows) can't be moved or edited until unlocked. */
+    val locked: Boolean = false,
 ) {
     val area: Float get() = Geo.area(points)
     private val n get() = points.size
@@ -190,6 +192,8 @@ data class Item(
     val center: V,
     val rotation: Float,
     val color: Int,
+    /** Locked furniture stays where it is. */
+    val locked: Boolean = false,
 ) {
     fun corners(): List<V> = listOf(
         V(-width / 2, -depth / 2), V(width / 2, -depth / 2), V(width / 2, depth / 2), V(-width / 2, depth / 2),
@@ -232,6 +236,7 @@ data class Plan(
                     put("points", JSONArray().apply { r.points.forEach { put(it.x.toDouble()); put(it.y.toDouble()) } })
                     put("thickness", JSONArray().apply { r.points.indices.forEach { put(r.thicknessOf(it).toDouble()) } })
                     put("height", r.height.toDouble())
+                    put("locked", r.locked)
                     put("openings", JSONArray().apply {
                         r.openings.forEach { o ->
                             put(JSONObject().apply {
@@ -250,7 +255,7 @@ data class Plan(
                     put("id", i.id); put("name", i.name)
                     put("w", i.width.toDouble()); put("d", i.depth.toDouble()); put("h", i.height.toDouble())
                     put("x", i.center.x.toDouble()); put("y", i.center.y.toDouble())
-                    put("rot", i.rotation.toDouble()); put("color", i.color)
+                    put("rot", i.rotation.toDouble()); put("color", i.color); put("locked", i.locked)
                 })
             }
         })
@@ -283,6 +288,7 @@ data class Plan(
                                 p.optBoolean("hingeAtStart", true), p.optBoolean("swingInside", true),
                             )
                         },
+                        r.optBoolean("locked", false),
                     )
                 },
                 items = (0 until items.length()).map { k ->
@@ -292,6 +298,7 @@ data class Plan(
                         i.f("w", 50f), i.f("d", 50f), i.f("h", 0f),
                         V(i.f("x", 0f), i.f("y", 0f)),
                         i.f("rot", 0f), i.optInt("color", Presets.colors[0]),
+                        i.optBoolean("locked", false),
                     )
                 },
             )
