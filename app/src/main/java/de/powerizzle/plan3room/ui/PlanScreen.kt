@@ -177,6 +177,26 @@ fun PlanScreen(store: PlanStore) {
                 modifier = Modifier.fillMaxSize(),
             )
 
+            // Total floor area of all rooms (inner sizes), and how much of it furniture covers.
+            if (plan.rooms.isNotEmpty() && placing == null) {
+                val total = plan.rooms.sumOf { it.area.toDouble() } / 10000.0
+                val furniture = plan.items.sumOf { (it.width * it.depth).toDouble() } / 10000.0
+                Card(Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Text(
+                            "%.2f m² total · %d room%s".format(total, plan.rooms.size, if (plan.rooms.size == 1) "" else "s"),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        if (plan.items.isNotEmpty()) {
+                            Text(
+                                "Furniture %.2f m² · free %.2f m²".format(furniture, (total - furniture).coerceAtLeast(0.0)),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+
             placing?.let { type ->
                 Card(Modifier.align(Alignment.TopCenter).padding(8.dp)) {
                     Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
