@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A tiny floor plan: outer walls, an inner wall and a "sofa" block. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="4"
+        android:pathData="M32,32 L76,32 L76,76 L32,76 Z M56,32 L56,50 M56,62 L56,76" />
+    <path android:fillColor="#FFC857" android:pathData="M36,62 h14 v10 h-14 z" />
+</vector>
