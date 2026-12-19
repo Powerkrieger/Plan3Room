@@ -5,6 +5,7 @@ import de.powerizzle.plan3room.model.Geo
 import de.powerizzle.plan3room.model.Item
 import de.powerizzle.plan3room.model.Plan
 import de.powerizzle.plan3room.model.Room
+import de.powerizzle.plan3room.model.Snap
 import de.powerizzle.plan3room.model.V
 import de.powerizzle.plan3room.model.Opening
 import de.powerizzle.plan3room.ui.examplePlan
@@ -53,13 +54,6 @@ class FitTest {
         val a = item(2, 100f, 100f) // spans x 50..150, y 75..125
         val c = Fit.clearances(a, Fit.obstacles(Plan(listOf(room), listOf(a)), a.id)).map { it.distance }.sorted()
         assertEquals(listOf(50f, 75f, 175f, 250f), c.map { Math.round(it).toFloat() })
-    }
-
-    @Test fun magnetSnapsToWall() {
-        val a = item(2, 58f, 100f) // left side 8 cm from wall
-        val m = Fit.magnet(a, Fit.obstacles(Plan(listOf(room), listOf(a)), a.id), 10f)
-        assertEquals(50f, m.center.x, 0.01f)
-        assertEquals(100f, m.center.y, 0.01f)
     }
 
     @Test fun pushingWallKeepsRectangle() {
@@ -131,17 +125,60 @@ class FitTest {
         assertFalse(a.getValue(4).ok)
     }
 
-    @Test fun roomMagnetKeepsWallGap() {
-        val other = Room.rectangle(9, "B", V(500f, 0f), 200f, 200f)
-        val d = Fit.roomMagnet(room.points.map { it + V(95f, 3f) }, listOf(other), gap = 12f, threshold = 15f)
-        // room spans x 95..495 after the move; it should end at 500 - 12 = 488 and align its top at y = 0.
-        assertEquals(V(-7f, -3f), d)
-    }
-
     @Test fun oldJsonWithoutWallsStillLoads() {
         val old = """{"version":1,"rooms":[{"id":1,"name":"R","points":[0,0,100,0,100,100,0,100]}],"items":[]}"""
         val r = Plan.fromJson(old).rooms.single()
         assertEquals(List(4) { 12f }, r.thickness)
         assertTrue(r.openings.isEmpty())
+    }
+
+    @Test fun itemSnapsFlushToWall() {
+        val a = item(2, 58f, 100f) // left side 8 cm from the wall
+        val m = Snap.item(a, Plan(listOf(room), listOf(a)), 10f)
+        assertEquals(50f, m.value.center.x, 0.01f)
+        assertEquals(100f, m.value.center.y, 0.01f)
+        assertEquals(1, m.guides.size)
+    }
+
+    @Test fun itemTurnsParallelToNearbyWall() {
+        val a = item(2, 60f, 150f, rot = 7f) // almost parallel to the left wall
+        val m = Snap.item(a, Plan(listOf(room), listOf(a)), 15f).value
+        assertEquals(0f, m.rotation, 0.01f)
+        assertEquals(50f, m.center.x, 0.01f) // and flush against it
+        // Clearly rotated pieces are left alone.
+        assertEquals(30f, Snap.item(item(3, 150f, 150f, rot = 30f), Plan(listOf(room)), 15f).value.rotation, 0.01f)
+    }
+
+    @Test fun roomSnapsOneWallThicknessApartAndAlignsEnds() {
+        val other = Room.rectangle(9, "B", V(500f, 0f), 200f, 200f, wall = 24f)
+        // room (400 × 300, 12 cm walls) moved so its right wall is at x 495 and its top at y 3
+        val moved = room.translated(V(95f, 3f))
+        val s = Snap.room(moved, listOf(other), 40f)
+        // thicker wall wins: right wall ends at 500 - 24 = 476, tops line up at y = 0
+        assertEquals(-19f, s.value.x, 0.01f)
+        assertEquals(-3f, s.value.y, 0.01f)
+        assertEquals(1, s.guides.size)
+        // Far away: no snap.
+        assertEquals(V.ZERO, Snap.room(room.translated(V(-300f, 0f)), listOf(other), 40f).value)
+    }
+
+    @Test fun roomSnapsIntoCornerBetweenTwoRooms() {
+        val left = Room.rectangle(8, "L", V(0f, 0f), 100f, 400f)
+        val top = Room.rectangle(9, "T", V(100f, 0f), 400f, 100f)
+        val r = Room.rectangle(1, "R", V(118f, 105f), 200f, 200f) // gaps 18 and 5 instead of 12
+        val s = Snap.room(r, listOf(left, top), 30f).value
+        assertEquals(V(-6f, 7f), s)
+    }
+
+    @Test fun cornerKeepsWallGapToOtherRoom() {
+        val other = Room.rectangle(9, "B", V(500f, 0f), 200f, 200f)
+        // Dragging the top-right corner (index 1) of room to x 490: snaps to 500 - 12 = 488.
+        val c = Snap.corner(room, 1, V(490f, 0f), listOf(other), 5f, 6f)
+        assertEquals(488f, c.value.x, 0.01f)
+    }
+
+    @Test fun planNameSurvivesJson() {
+        val p = examplePlan().copy(name = "Neue Wohnung")
+        assertEquals("Neue Wohnung", Plan.fromJson(p.toJson()).name)
     }
 }

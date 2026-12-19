@@ -196,7 +196,11 @@ data class Item(
     ).map { center + it.rotated(rotation) }
 }
 
-data class Plan(val rooms: List<Room> = emptyList(), val items: List<Item> = emptyList()) {
+data class Plan(
+    val rooms: List<Room> = emptyList(),
+    val items: List<Item> = emptyList(),
+    val name: String = "My apartment",
+) {
     fun nextId(): Long = maxOf(
         rooms.maxOfOrNull { it.id } ?: 0,
         items.maxOfOrNull { it.id } ?: 0,
@@ -219,6 +223,8 @@ data class Plan(val rooms: List<Room> = emptyList(), val items: List<Item> = emp
 
     fun toJson(): String = JSONObject().apply {
         put("version", 2)
+        put("app", "plan3room")
+        put("name", name)
         put("rooms", JSONArray().apply {
             rooms.forEach { r ->
                 put(JSONObject().apply {
@@ -258,6 +264,7 @@ data class Plan(val rooms: List<Room> = emptyList(), val items: List<Item> = emp
             val rooms = o.optJSONArray("rooms") ?: JSONArray()
             val items = o.optJSONArray("items") ?: JSONArray()
             return Plan(
+                name = o.optString("name", "My apartment").ifBlank { "My apartment" },
                 rooms = (0 until rooms.length()).map { k ->
                     val r = rooms.getJSONObject(k)
                     val a = r.getJSONArray("points")

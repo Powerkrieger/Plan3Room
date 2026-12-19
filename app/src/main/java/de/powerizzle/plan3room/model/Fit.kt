@@ -20,7 +20,7 @@ data class Analysis(val items: Map<Long, ItemStatus>, val blockedOpenings: Set<L
 }
 
 /** One measured gap between a side of an item and the nearest wall or other item. */
-data class Clearance(val from: V, val to: V, val distance: Float)
+data class Clearance(val from: V, val to: V, val distance: Float, val segment: Pair<V, V>? = null)
 
 object Fit {
     /** An item is "outside" if a corner leaves all rooms or a wall corner pokes into it. */
@@ -93,39 +93,10 @@ object Fit {
                     val t = Geo.rayHit(origin, dir, a, b) ?: continue
                     if (t > max) continue
                     val d = t.coerceAtLeast(0f)
-                    if (best == null || d < best.distance) best = Clearance(origin, origin + dir * d, d)
+                    if (best == null || d < best.distance) best = Clearance(origin, origin + dir * d, d, a to b)
                 }
             }
             best
         }
-    }
-
-    /** Snaps [item] flush against walls / other items that are closer than [threshold] cm. */
-    fun magnet(item: Item, obstacles: List<Pair<V, V>>, threshold: Float): Item {
-        val c = clearancesBySide(item, obstacles, threshold)
-        var shift = V.ZERO
-        for (pair in listOf(c[0] to c[1], c[2] to c[3])) {
-            val best = listOfNotNull(pair.first, pair.second).minByOrNull { it.distance } ?: continue
-            shift += best.to - best.from
-        }
-        return if (shift == V.ZERO) item else item.copy(center = item.center + shift)
-    }
-
-    /**
-     * Moves a room being dragged so its walls line up with other rooms: side by side with a wall of
-     * [gap] cm between them, or edges flush. Works on bounding boxes, which covers the common case.
-     */
-    fun roomMagnet(moving: List<V>, others: List<Room>, gap: Float, threshold: Float): V {
-        fun box(p: List<V>) = floatArrayOf(p.minOf { it.x }, p.minOf { it.y }, p.maxOf { it.x }, p.maxOf { it.y })
-        val m = box(moving)
-        var bestX: Float? = null
-        var bestY: Float? = null
-        fun consider(cur: Float?, d: Float) = if (kotlin.math.abs(d) < threshold && (cur == null || kotlin.math.abs(d) < kotlin.math.abs(cur))) d else cur
-        for (r in others) {
-            val o = box(r.points)
-            for (d in floatArrayOf(o[2] + gap - m[0], o[0] - gap - m[2], o[0] - m[0], o[2] - m[2])) bestX = consider(bestX, d)
-            for (d in floatArrayOf(o[3] + gap - m[1], o[1] - gap - m[3], o[1] - m[1], o[3] - m[3])) bestY = consider(bestY, d)
-        }
-        return V(bestX ?: 0f, bestY ?: 0f)
     }
 }

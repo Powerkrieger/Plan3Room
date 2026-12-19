@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.LaunchedEffect
+import de.powerizzle.plan3room.ui.PlanLibrary
 import de.powerizzle.plan3room.ui.PlanScreen
 import de.powerizzle.plan3room.ui.PlanStore
 import kotlinx.coroutines.delay
@@ -20,7 +21,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        store = PlanStore(File(filesDir, "plan.json"))
+        val library = PlanLibrary(File(filesDir, "plans"), getSharedPreferences("plan3room", MODE_PRIVATE))
+        library.migrateLegacy(File(filesDir, "plan.json"))
+        store = PlanStore(library)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 // Autosave shortly after the plan stops changing.

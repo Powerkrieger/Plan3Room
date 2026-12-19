@@ -1,6 +1,10 @@
 package de.powerizzle.plan3room.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +69,8 @@ fun PlanScreen(store: PlanStore) {
     var dialog by remember { mutableStateOf(DialogKind.None) }
     var menuOpen by remember { mutableStateOf(false) }
     var placing by remember { mutableStateOf<OpeningType?>(null) }
+    var plansOpen by remember { mutableStateOf(false) }
+    val files = rememberPlanFiles(store)
     val plan = store.plan
     val analysis = remember(plan) { Fit.analyze(plan) }
     val status = analysis.items
@@ -79,17 +85,33 @@ fun PlanScreen(store: PlanStore) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Plan3Room") },
+                title = {
+                    // The open plan's name; tap to switch, create or manage plans.
+                    Row(Modifier.clickable { plansOpen = true }, verticalAlignment = Alignment.CenterVertically) {
+                        Text(plan.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(" ▾", color = MaterialTheme.colorScheme.primary)
+                    }
+                },
                 actions = {
-                    FilterChip(selected = snapOn, onClick = { snapOn = !snapOn }, label = { Text("Snap") })
+                    FilterChip(
+                        selected = snapOn,
+                        onClick = { snapOn = !snapOn },
+                        label = { Text("Snap") },
+                        leadingIcon = if (snapOn) ({ Icon(Icons.Default.Check, null, Modifier.size(18.dp)) }) else null,
+                    )
                     IconButton(enabled = store.canUndo, onClick = store::undo) { Text("↶", style = MaterialTheme.typography.headlineSmall) }
                     IconButton(enabled = store.canRedo, onClick = store::redo) { Text("↷", style = MaterialTheme.typography.headlineSmall) }
                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
                     DropdownMenu(menuOpen, { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Plans…") }, onClick = { menuOpen = false; plansOpen = true })
+                        DropdownMenuItem(text = { Text("Export plan…") }, onClick = { menuOpen = false; files.export(store.currentId) })
+                        DropdownMenuItem(text = { Text("Share plan…") }, onClick = { menuOpen = false; files.share(store.currentId) })
+                        DropdownMenuItem(text = { Text("Import plan…") }, onClick = { menuOpen = false; files.import() })
+                        HorizontalDivider()
                         DropdownMenuItem(text = { Text("Fit to screen") }, onClick = { menuOpen = false; camera.fit(plan.bounds(), fitPadding) })
                         DropdownMenuItem(text = { Text("Load example apartment") }, onClick = {
                             menuOpen = false
-                            store.update { examplePlan() }
+                            store.update { examplePlan().copy(name = it.name) }
                             selection = Selection.None
                             camera.fit(store.plan.bounds(), fitPadding)
                         })
@@ -147,7 +169,7 @@ fun PlanScreen(store: PlanStore) {
                         textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyLarge)
                     Spacer(Modifier.size(12.dp))
                     OutlinedButton(onClick = {
-                        store.update { examplePlan() }
+                        store.update { examplePlan().copy(name = it.name) }
                         camera.fit(store.plan.bounds(), fitPadding)
                     }) { Text("Load example apartment") }
                 }
@@ -200,6 +222,15 @@ fun PlanScreen(store: PlanStore) {
         }
     }
 
+    if (plansOpen) PlansSheet(store, files) { plansOpen = false }
+
+    // Another plan was opened: start without selection and show all of it.
+    androidx.compose.runtime.LaunchedEffect(store.currentId) {
+        selection = Selection.None
+        placing = null
+        camera.fit(store.plan.bounds(), fitPadding)
+    }
+
     when (dialog) {
         DialogKind.None -> Unit
         DialogKind.AddRoom -> AddRoomDialog("Room ${plan.rooms.size + 1}", { dialog = DialogKind.None }) { name, w, l, t, h ->
@@ -245,7 +276,7 @@ fun PlanScreen(store: PlanStore) {
             title = { Text("Clear plan?") },
             text = { Text("Removes all rooms and objects. You can still undo this.") },
             confirmButton = {
-                TextButton(onClick = { store.update { Plan() }; selection = Selection.None; dialog = DialogKind.None }) { Text("Clear") }
+                TextButton(onClick = { store.update { Plan(name = it.name) }; selection = Selection.None; dialog = DialogKind.None }) { Text("Clear") }
             },
             dismissButton = { TextButton(onClick = { dialog = DialogKind.None }) { Text("Cancel") } },
         )

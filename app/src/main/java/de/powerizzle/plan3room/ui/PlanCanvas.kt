@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -43,6 +45,7 @@ import de.powerizzle.plan3room.model.Opening
 import de.powerizzle.plan3room.model.OpeningType
 import de.powerizzle.plan3room.model.Plan
 import de.powerizzle.plan3room.model.Room
+import de.powerizzle.plan3room.model.Snap
 import de.powerizzle.plan3room.model.V
 import kotlin.math.abs
 import kotlin.math.floor
@@ -97,6 +100,8 @@ fun PlanCanvas(
     val currentPlacing by rememberUpdatedState(placing)
     val currentOnPlace by rememberUpdatedState(onPlace)
     val textMeasurer = rememberTextMeasurer()
+    // Lines that explain the current snap while dragging; cleared when the finger lifts.
+    var guides by remember { mutableStateOf<List<Pair<V, V>>>(emptyList()) }
     val colors = MaterialTheme.colorScheme
     val palette = remember(colors) {
         CanvasColors(
@@ -112,6 +117,7 @@ fun PlanCanvas(
             error = colors.error,
             warning = Color(0xFFF9A825),
             measure = colors.tertiary,
+            snap = Color(0xFF00BFA5),
         )
     }
 
@@ -126,7 +132,8 @@ fun PlanCanvas(
         val rs = sel as? Selection.RoomSel ?: return null
         val room = plan.room(rs.id) ?: return null
         val i = room.points.indices.minByOrNull { (camera.toScreen(edgeMid(room, it)) - pos).getDistance() } ?: return null
-        return if ((camera.toScreen(edgeMid(room, i)) - pos).getDistance() < touch) room to i else null
+        // Smaller than the corner handles so dragging a room near a wall doesn't grab them by accident.
+        return if ((camera.toScreen(edgeMid(room, i)) - pos).getDistance() < touch * 0.6f) room to i else null
     }
 
     fun hitOpening(plan: Plan, pos: Offset): Pair<Room, Opening>? {
@@ -209,39 +216,35 @@ fun PlanCanvas(
         return Drag.Pan
     }
 
-    /** Snap a dragged corner to the grid and line it up with corners of all rooms. */
-    fun snapVertex(roomId: Long, index: Int, raw: V): V {
-        if (!currentSnap) return raw
-        val threshold = touch / 2 / camera.scale
-        var x = snap(raw.x, GRID_SNAP)
-        var y = snap(raw.y, GRID_SNAP)
-        val others = store.plan.rooms.flatMap { r -> r.points.filterIndexed { k, _ -> !(r.id == roomId && k == index) } }
-        others.minByOrNull { abs(it.x - raw.x) }?.takeIf { abs(it.x - raw.x) < threshold }?.let { x = it.x }
-        others.minByOrNull { abs(it.y - raw.y) }?.takeIf { abs(it.y - raw.y) < threshold }?.let { y = it.y }
-        return V(x, y)
-    }
-
     fun applyDrag(drag: Drag, startWorld: V, pos: Offset, prev: Offset) {
         val world = camera.toWorld(pos)
         val d = world - startWorld
-        val threshold = (touch / 2 / camera.scale).coerceAtMost(15f)
+        // Snap distances: a fixed size on screen, so zooming in allows finer placement.
+        val threshold = (touch * 0.8f / camera.scale).coerceIn(2f, 30f)
+        val roomThreshold = (touch * 1.25f / camera.scale).coerceIn(5f, 80f)
         when (drag) {
             Drag.Pan -> camera.offset += pos - prev
             is Drag.MoveItem -> store.update(record = false) { p ->
                 p.updateItem(drag.id) { item ->
-                    val raw = drag.start + d
-                    var moved = item.copy(center = if (currentSnap) V(snap(raw.x, 1f), snap(raw.y, 1f)) else raw)
-                    if (currentSnap) moved = Fit.magnet(moved, Fit.obstacles(p, item.id), threshold)
-                    moved
+                    val raw = item.copy(center = drag.start + d)
+                    if (!currentSnap) return@updateItem raw.also { guides = emptyList() }
+                    val snapped = Snap.item(raw.copy(center = V(snap(raw.center.x, 1f), snap(raw.center.y, 1f))), p, threshold)
+                    guides = snapped.guides
+                    snapped.value
                 }
             }
             is Drag.MoveRoom -> {
-                var delta = if (currentSnap) V(snap(d.x, GRID_SNAP), snap(d.y, GRID_SNAP)) else d
+                var delta = d
+                guides = emptyList()
                 if (currentSnap) {
+                    delta = V(snap(d.x, GRID_SNAP), snap(d.y, GRID_SNAP))
                     val room = store.plan.room(drag.id)
-                    val gap = room?.thickness?.minOrNull() ?: 0f
-                    val others = store.plan.rooms.filter { it.id != drag.id }
-                    delta += Fit.roomMagnet(drag.start.map { it + delta }, others, gap, threshold)
+                    if (room != null) {
+                        val moved = room.copy(points = drag.start.map { it + delta })
+                        val snapped = Snap.room(moved, store.plan.rooms.filter { it.id != drag.id }, roomThreshold)
+                        delta += snapped.value
+                        guides = snapped.guides
+                    }
                 }
                 store.update(record = false) { p ->
                     p.updateRoom(drag.id) { it.copy(points = drag.start.map { q -> q + delta }) }
@@ -249,7 +252,12 @@ fun PlanCanvas(
                 }
             }
             is Drag.MoveVertex -> {
-                val v = snapVertex(drag.roomId, drag.index, drag.start + d)
+                val raw = drag.start + d
+                val room = store.plan.room(drag.roomId)
+                val v = if (currentSnap && room != null) {
+                    Snap.corner(room, drag.index, raw, store.plan.rooms.filter { it.id != drag.roomId }, GRID_SNAP, threshold)
+                        .also { guides = it.guides }.value
+                } else raw.also { guides = emptyList() }
                 store.update(record = false) { p ->
                     p.updateRoom(drag.roomId) { r -> r.copy(points = r.points.mapIndexed { k, q -> if (k == drag.index) v else q }) }
                 }
@@ -329,6 +337,7 @@ fun PlanCanvas(
                         }
                         ev.changes.forEach { it.consume() }
                     }
+                    guides = emptyList()
                     if (!moved && !multi) onTap(down.position)
                 }
             },
@@ -482,6 +491,14 @@ fun PlanCanvas(
             }
         }
 
+        // Snap guides: the wall or edge something just snapped to.
+        for ((a, b) in guides) {
+            val sa = camera.toScreen(a)
+            val sb = camera.toScreen(b)
+            drawLine(palette.snap.copy(alpha = 0.35f), sa, sb, 8f * dp)
+            drawLine(palette.snap, sa, sb, 2f * dp, pathEffect = dash)
+        }
+
         drawScaleBar(camera, textMeasurer, labelStyle, palette)
     }
 }
@@ -499,6 +516,7 @@ private data class CanvasColors(
     val error: Color,
     val warning: Color,
     val measure: Color,
+    val snap: Color,
 )
 
 private fun polyPath(points: List<V>, camera: Camera) = Path().apply {
