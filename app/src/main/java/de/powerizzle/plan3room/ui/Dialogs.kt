@@ -37,7 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import de.powerizzle.plan3room.model.DEFAULT_CEILING
+import de.powerizzle.plan3room.model.DEFAULT_WALL
 import de.powerizzle.plan3room.model.Item
+import de.powerizzle.plan3room.model.Opening
+import de.powerizzle.plan3room.model.OpeningType
 import de.powerizzle.plan3room.model.Preset
 import de.powerizzle.plan3room.model.Presets
 import de.powerizzle.plan3room.model.Room
@@ -45,27 +49,38 @@ import de.powerizzle.plan3room.model.Room
 fun parseCm(s: String): Float? = s.trim().replace(',', '.').toFloatOrNull()
 
 @Composable
-fun NumberField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, positive: Boolean = true) {
+fun NumberField(
+    label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
+    positive: Boolean = true, optional: Boolean = false,
+) {
     val v = parseCm(value)
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
         singleLine = true,
-        isError = v == null || (positive && v <= 0f),
+        isError = !(optional && value.isBlank()) && (v == null || (positive && v <= 0f) || v < 0f),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = modifier,
     )
 }
 
 @Composable
-fun AddRoomDialog(defaultName: String, onDismiss: () -> Unit, onAdd: (name: String, width: Float, length: Float) -> Unit) {
+fun AddRoomDialog(
+    defaultName: String,
+    onDismiss: () -> Unit,
+    onAdd: (name: String, width: Float, length: Float, wall: Float, height: Float) -> Unit,
+) {
     var name by remember { mutableStateOf(defaultName) }
     var w by remember { mutableStateOf("400") }
     var l by remember { mutableStateOf("300") }
+    var t by remember { mutableStateOf(fmtCm(DEFAULT_WALL)) }
+    var h by remember { mutableStateOf(fmtCm(DEFAULT_CEILING)) }
     val wv = parseCm(w)
     val lv = parseCm(l)
-    val valid = wv != null && lv != null && wv > 0 && lv > 0
+    val tv = parseCm(t)
+    val hv = parseCm(h)
+    val valid = wv != null && lv != null && wv > 0 && lv > 0 && tv != null && tv >= 0 && hv != null && hv > 0
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add room") },
@@ -78,9 +93,15 @@ fun AddRoomDialog(defaultName: String, onDismiss: () -> Unit, onAdd: (name: Stri
                     NumberField("Width (cm)", w, { w = it }, Modifier.weight(1f))
                     NumberField("Length (cm)", l, { l = it }, Modifier.weight(1f))
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField("Wall thickness", t, { t = it }, Modifier.weight(1f), positive = false)
+                    NumberField("Ceiling height", h, { h = it }, Modifier.weight(1f))
+                }
+                Text("Walls are drawn outside the inner size. You can set each wall's thickness later.",
+                    style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onAdd(name.ifBlank { defaultName }, wv!!, lv!!) }) { Text("Add") } },
+        confirmButton = { TextButton(enabled = valid, onClick = { onAdd(name.ifBlank { defaultName }, wv!!, lv!!, tv!!, hv!!) }) { Text("Add") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -88,24 +109,41 @@ fun AddRoomDialog(defaultName: String, onDismiss: () -> Unit, onAdd: (name: Stri
 @Composable
 fun EditRoomDialog(room: Room, onDismiss: () -> Unit, onSave: (Room) -> Unit) {
     var name by remember { mutableStateOf(room.name) }
+    var height by remember { mutableStateOf(fmtCm(room.height)) }
+    var allThick by remember { mutableStateOf("") }
     val walls = remember { mutableStateListOf(*room.points.indices.map { fmtCm(room.wallLength(it)) }.toTypedArray()) }
-    val valid = walls.all { (parseCm(it) ?: 0f) > 0f }
+    val thick = remember { mutableStateListOf(*room.points.indices.map { fmtCm(room.thicknessOf(it)) }.toTypedArray()) }
+    val valid = walls.all { (parseCm(it) ?: 0f) > 0f } && thick.all { (parseCm(it) ?: -1f) >= 0f } && (parseCm(height) ?: 0f) > 0f
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit room") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
-                Text("Wall lengths in cm (numbered on the plan). Changing a wall pushes the following wall.",
+                NumberField("Ceiling height (cm)", height, { height = it }, Modifier.fillMaxWidth())
+                Text("Inner wall lengths and wall thickness in cm, numbered as on the plan. Changing a length pushes the following wall.",
                     style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    NumberField("Thickness of all walls", allThick, { v ->
+                        allThick = v
+                        if ((parseCm(v) ?: -1f) >= 0f) thick.indices.forEach { thick[it] = v }
+                    }, Modifier.weight(1f), positive = false, optional = true)
+                }
                 walls.forEachIndexed { i, v ->
-                    NumberField("Wall ${i + 1}", v, { walls[i] = it }, Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumberField("Wall ${i + 1} length", v, { walls[i] = it }, Modifier.weight(1.4f))
+                        NumberField("thickness", thick[i], { thick[i] = it }, Modifier.weight(1f), positive = false)
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(enabled = valid, onClick = {
-                var r = room.copy(name = name.ifBlank { room.name })
+                var r = room.copy(
+                    name = name.ifBlank { room.name },
+                    height = parseCm(height)!!,
+                    thickness = thick.map { parseCm(it)!! },
+                )
                 walls.forEachIndexed { i, v ->
                     val len = parseCm(v)!!
                     if (kotlin.math.abs(len - r.wallLength(i)) > 0.05f) r = r.withWallLength(i, len)
@@ -222,4 +260,45 @@ private fun ItemFields(initial: Preset, rotation: Float?, onDone: (Preset, Float
             }) { Text(doneLabel) }
         }
     }
+}
+
+@Composable
+fun EditOpeningDialog(opening: Opening, wallLength: Float, onDismiss: () -> Unit, onSave: (Opening) -> Unit) {
+    val isDoor = opening.type == OpeningType.DOOR
+    var w by remember { mutableStateOf(fmtCm(opening.width)) }
+    var h by remember { mutableStateOf(fmtCm(opening.height)) }
+    var sill by remember { mutableStateOf(fmtCm(opening.sill)) }
+    var off by remember { mutableStateOf(fmtCm(opening.offset)) }
+    val wv = parseCm(w)
+    val hv = parseCm(h)
+    val sv = parseCm(sill)
+    val ov = parseCm(off)
+    val valid = wv != null && wv > 0 && wv <= wallLength && hv != null && hv > 0 && sv != null && sv >= 0 &&
+        ov != null && ov >= 0 && ov + wv <= wallLength + 0.05f
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isDoor) "Edit door" else "Edit window") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField("Width", w, { w = it }, Modifier.weight(1f))
+                    NumberField("Height", h, { h = it }, Modifier.weight(1f))
+                }
+                if (!isDoor) NumberField("Sill height (from floor)", sill, { sill = it }, Modifier.fillMaxWidth(), positive = false)
+                NumberField("Distance from start of wall ${opening.wall + 1}", off, { off = it }, Modifier.fillMaxWidth(), positive = false)
+                Text(
+                    "All sizes in cm. Wall ${opening.wall + 1} is ${fmtCm(wallLength)} cm long. The distance runs from the wall's " +
+                        "start corner to the near edge of the opening; the plan shows it while the opening is selected " +
+                        "(the other side is the wall length minus distance and width).",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = {
+                onSave(opening.copy(width = wv!!, height = hv!!, sill = if (isDoor) 0f else sv!!, offset = ov!!))
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

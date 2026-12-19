@@ -2,23 +2,166 @@ package de.powerizzle.plan3room.model
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
-/** A room is a closed polygon of its inner wall line (what you measure with a tape), in cm. */
-data class Room(val id: Long, val name: String, val points: List<V>) {
+const val DEFAULT_WALL = 12f
+const val DEFAULT_CEILING = 250f
+
+enum class OpeningType { DOOR, WINDOW }
+
+/**
+ * A door or window in wall [wall] of a room. [offset] is the distance along the wall from its start
+ * corner to the near edge of the opening, as you would measure it from the corner.
+ */
+data class Opening(
+    val id: Long,
+    val type: OpeningType,
+    val wall: Int,
+    val offset: Float,
+    val width: Float,
+    val height: Float,
+    /** Windows: height of the lower edge above the floor. */
+    val sill: Float = 0f,
+    /** Doors: hinge at the opening edge nearer to the wall's start corner. */
+    val hingeAtStart: Boolean = true,
+    /** Doors: opens into this room (true) or away from it (false). */
+    val swingInside: Boolean = true,
+) {
+    companion object {
+        fun door(id: Long, wall: Int, offset: Float, width: Float = 90f) =
+            Opening(id, OpeningType.DOOR, wall, offset, width, 205f)
+
+        fun window(id: Long, wall: Int, offset: Float, width: Float = 120f) =
+            Opening(id, OpeningType.WINDOW, wall, offset, width, 130f, sill = 90f)
+    }
+}
+
+/** Where an opening actually is: inner wall line from [start] to [end], [inward] points into the room. */
+data class OpeningGeo(val start: V, val end: V, val dir: V, val inward: V, val thickness: Float) {
+    val width get() = (end - start).length
+    val outward get() = -inward
+}
+
+/**
+ * A room is a closed polygon of its inner wall line (what you measure with a tape), in cm.
+ * Walls are drawn outward from that line with their own [thickness] (one value per wall i, which runs
+ * from corner i to corner i+1), so room sizes never change when walls get thicker.
+ */
+data class Room(
+    val id: Long,
+    val name: String,
+    val points: List<V>,
+    val thickness: List<Float> = List(points.size) { DEFAULT_WALL },
+    val height: Float = DEFAULT_CEILING,
+    val openings: List<Opening> = emptyList(),
+) {
     val area: Float get() = Geo.area(points)
-    fun wallLength(i: Int): Float = (points[(i + 1) % points.size] - points[i]).length
+    private val n get() = points.size
+    fun wallStart(i: Int) = points[i]
+    fun wallEnd(i: Int) = points[(i + 1) % n]
+    fun wallLength(i: Int): Float = (wallEnd(i) - wallStart(i)).length
+    fun wallDir(i: Int): V = (wallEnd(i) - wallStart(i)).normalized()
+    fun thicknessOf(i: Int) = thickness.getOrElse(i) { DEFAULT_WALL }
+
+    /** Unit normal of wall [i] pointing into the room. */
+    fun inward(i: Int): V {
+        val u = wallDir(i)
+        return if (Geo.signedArea(points) > 0) V(-u.y, u.x) else V(u.y, -u.x)
+    }
+
+    fun opening(id: Long) = openings.firstOrNull { it.id == id }
+
+    /** Geometry of [o], clamped so it always lies within its wall. */
+    fun openingGeo(o: Opening): OpeningGeo? {
+        if (o.wall !in points.indices) return null
+        val len = wallLength(o.wall)
+        val w = min(o.width, len)
+        val off = o.offset.coerceIn(0f, len - w)
+        val u = wallDir(o.wall)
+        val s = wallStart(o.wall) + u * off
+        return OpeningGeo(s, s + u * w, u, inward(o.wall), thicknessOf(o.wall))
+    }
+
+    /** Area swept by a door leaf (a quarter circle), as a convex polygon. Null for windows. */
+    fun doorSwing(o: Opening): List<V>? {
+        if (o.type != OpeningType.DOOR) return null
+        val g = openingGeo(o) ?: return null
+        val w = g.width
+        val n = if (o.swingInside) g.inward else g.outward
+        // Outward doors hang on the outer face of the wall.
+        val face = if (o.swingInside) V.ZERO else g.outward * g.thickness
+        val hinge = (if (o.hingeAtStart) g.start else g.end) + face
+        val along = if (o.hingeAtStart) g.dir else -g.dir
+        return listOf(hinge) + (0..9).map { k ->
+            val a = Math.toRadians(k * 10.0)
+            hinge + (along * cos(a).toFloat() + n * sin(a).toFloat()) * w
+        }
+    }
+
+    /** Strip in front of a window (inside the room) that tall furniture should keep free. */
+    fun windowZone(o: Opening, depth: Float = 15f): List<V>? {
+        if (o.type != OpeningType.WINDOW) return null
+        val g = openingGeo(o) ?: return null
+        return listOf(g.start, g.end, g.end + g.inward * depth, g.start + g.inward * depth)
+    }
+
+    /** Outer outline of the walls: every wall line shifted outward by its thickness, mitred at corners. */
+    fun outerPolygon(): List<V> = points.indices.map { i ->
+        val prev = (i - 1 + n) % n
+        val tPrev = thicknessOf(prev)
+        val tCur = thicknessOf(i)
+        val p1 = points[i] - inward(prev) * tPrev
+        val p2 = points[i] - inward(i) * tCur
+        val d1 = wallDir(prev)
+        val d2 = wallDir(i)
+        val denom = d1 cross d2
+        if (abs(denom) < 1e-4f) return@map p2
+        val q = p1 + d1 * (((p2 - p1) cross d2) / denom)
+        if ((q - points[i]).length > 4 * max(tPrev, tCur)) p2 else q
+    }
+
+    /** Split wall [edge] by inserting a corner at [p]; walls and openings keep their places. */
+    fun insertCorner(edge: Int, p: V): Room {
+        val split = (p - wallStart(edge)).length
+        return copy(
+            points = points.toMutableList().apply { add(edge + 1, p) },
+            thickness = points.indices.map { thicknessOf(it) }.toMutableList().apply { add(edge + 1, thicknessOf(edge)) },
+            openings = openings.map { o ->
+                when {
+                    o.wall == edge && o.offset >= split -> o.copy(wall = edge + 1, offset = o.offset - split)
+                    o.wall > edge -> o.copy(wall = o.wall + 1)
+                    else -> o
+                }
+            },
+        )
+    }
+
+    /** Remove corner [k], merging the two walls next to it (the merged wall keeps the first wall's thickness). */
+    fun deleteCorner(k: Int): Room {
+        if (n <= 3) return this
+        val prev = (k - 1 + n) % n
+        fun newIndex(j: Int) = if (j < k) j else j - 1
+        val prevLen = wallLength(prev)
+        return copy(
+            points = points.filterIndexed { j, _ -> j != k },
+            thickness = points.indices.map { thicknessOf(it) }.filterIndexed { j, _ -> j != k },
+            openings = openings.map { o ->
+                if (o.wall == k) o.copy(wall = newIndex(prev), offset = o.offset + prevLen)
+                else o.copy(wall = newIndex(o.wall))
+            },
+        )
+    }
 
     /**
      * Sets the length of wall [i] (from corner i to i+1) by pushing the *next* wall in or out,
      * like moving a real wall. Keeps right angles of rectangular / L-shaped rooms intact.
      */
     fun withWallLength(i: Int, length: Float): Room {
-        val n = points.size
-        val a = points[i]
-        val b = points[(i + 1) % n]
-        val dir = (b - a).normalized()
-        val delta = dir * (length - (b - a).length)
+        val delta = wallDir(i) * (length - wallLength(i))
         val moved = setOf((i + 1) % n, (i + 2) % n)
         return copy(points = points.mapIndexed { k, p -> if (k in moved) p + delta else p })
     }
@@ -26,9 +169,13 @@ data class Room(val id: Long, val name: String, val points: List<V>) {
     fun translated(d: V) = copy(points = points.map { it + d })
 
     companion object {
-        fun rectangle(id: Long, name: String, origin: V, width: Float, length: Float) = Room(
+        fun rectangle(
+            id: Long, name: String, origin: V, width: Float, length: Float,
+            wall: Float = DEFAULT_WALL, height: Float = DEFAULT_CEILING,
+        ) = Room(
             id, name,
             listOf(origin, origin + V(width, 0f), origin + V(width, length), origin + V(0f, length)),
+            List(4) { wall }, height,
         )
     }
 }
@@ -50,26 +197,44 @@ data class Item(
 }
 
 data class Plan(val rooms: List<Room> = emptyList(), val items: List<Item> = emptyList()) {
-    fun nextId(): Long = max(rooms.maxOfOrNull { it.id } ?: 0, items.maxOfOrNull { it.id } ?: 0) + 1
+    fun nextId(): Long = maxOf(
+        rooms.maxOfOrNull { it.id } ?: 0,
+        items.maxOfOrNull { it.id } ?: 0,
+        rooms.flatMap { it.openings }.maxOfOrNull { it.id } ?: 0,
+    ) + 1
+
     fun room(id: Long) = rooms.firstOrNull { it.id == id }
     fun item(id: Long) = items.firstOrNull { it.id == id }
     fun updateRoom(id: Long, f: (Room) -> Room) = copy(rooms = rooms.map { if (it.id == id) f(it) else it })
     fun updateItem(id: Long, f: (Item) -> Item) = copy(items = items.map { if (it.id == id) f(it) else it })
+    fun updateOpening(roomId: Long, id: Long, f: (Opening) -> Opening) =
+        updateRoom(roomId) { r -> r.copy(openings = r.openings.map { if (it.id == id) f(it) else it }) }
 
-    /** Bounding box (minX, minY, maxX, maxY) of everything, or null when empty. */
+    /** Bounding box (minX, minY, maxX, maxY) of everything including walls, or null when empty. */
     fun bounds(): FloatArray? {
-        val pts = rooms.flatMap { it.points } + items.flatMap { it.corners() }
+        val pts = rooms.flatMap { it.outerPolygon() } + items.flatMap { it.corners() }
         if (pts.isEmpty()) return null
         return floatArrayOf(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y })
     }
 
     fun toJson(): String = JSONObject().apply {
-        put("version", 1)
+        put("version", 2)
         put("rooms", JSONArray().apply {
             rooms.forEach { r ->
                 put(JSONObject().apply {
                     put("id", r.id); put("name", r.name)
                     put("points", JSONArray().apply { r.points.forEach { put(it.x.toDouble()); put(it.y.toDouble()) } })
+                    put("thickness", JSONArray().apply { r.points.indices.forEach { put(r.thicknessOf(it).toDouble()) } })
+                    put("height", r.height.toDouble())
+                    put("openings", JSONArray().apply {
+                        r.openings.forEach { o ->
+                            put(JSONObject().apply {
+                                put("id", o.id); put("type", o.type.name); put("wall", o.wall)
+                                put("offset", o.offset.toDouble()); put("w", o.width.toDouble()); put("h", o.height.toDouble())
+                                put("sill", o.sill.toDouble()); put("hingeAtStart", o.hingeAtStart); put("swingInside", o.swingInside)
+                            })
+                        }
+                    })
                 })
             }
         })
@@ -86,6 +251,8 @@ data class Plan(val rooms: List<Room> = emptyList(), val items: List<Item> = emp
     }.toString()
 
     companion object {
+        private fun JSONObject.f(key: String, default: Float) = optDouble(key, default.toDouble()).toFloat()
+
         fun fromJson(s: String): Plan {
             val o = JSONObject(s)
             val rooms = o.optJSONArray("rooms") ?: JSONArray()
@@ -94,99 +261,33 @@ data class Plan(val rooms: List<Room> = emptyList(), val items: List<Item> = emp
                 rooms = (0 until rooms.length()).map { k ->
                     val r = rooms.getJSONObject(k)
                     val a = r.getJSONArray("points")
-                    Room(r.getLong("id"), r.getString("name"),
-                        (0 until a.length() / 2).map { V(a.getDouble(2 * it).toFloat(), a.getDouble(2 * it + 1).toFloat()) })
+                    val points = (0 until a.length() / 2).map { V(a.getDouble(2 * it).toFloat(), a.getDouble(2 * it + 1).toFloat()) }
+                    val t = r.optJSONArray("thickness")
+                    val ops = r.optJSONArray("openings") ?: JSONArray()
+                    Room(
+                        r.getLong("id"), r.getString("name"), points,
+                        points.indices.map { t?.optDouble(it, DEFAULT_WALL.toDouble())?.toFloat() ?: DEFAULT_WALL },
+                        r.f("height", DEFAULT_CEILING),
+                        (0 until ops.length()).map { j ->
+                            val p = ops.getJSONObject(j)
+                            Opening(
+                                p.getLong("id"), OpeningType.valueOf(p.getString("type")), p.getInt("wall"),
+                                p.f("offset", 0f), p.f("w", 90f), p.f("h", 200f), p.f("sill", 0f),
+                                p.optBoolean("hingeAtStart", true), p.optBoolean("swingInside", true),
+                            )
+                        },
+                    )
                 },
                 items = (0 until items.length()).map { k ->
                     val i = items.getJSONObject(k)
                     Item(
                         i.getLong("id"), i.getString("name"),
-                        i.getDouble("w").toFloat(), i.getDouble("d").toFloat(), i.optDouble("h", 0.0).toFloat(),
-                        V(i.getDouble("x").toFloat(), i.getDouble("y").toFloat()),
-                        i.optDouble("rot", 0.0).toFloat(), i.optInt("color", Presets.colors[0]),
+                        i.f("w", 50f), i.f("d", 50f), i.f("h", 0f),
+                        V(i.f("x", 0f), i.f("y", 0f)),
+                        i.f("rot", 0f), i.optInt("color", Presets.colors[0]),
                     )
                 },
             )
         }
     }
-}
-
-data class ItemStatus(val outside: Boolean, val overlaps: Set<Long>) {
-    val ok get() = !outside && overlaps.isEmpty()
-}
-
-/** One measured gap between a side of an item and the nearest wall or other item. */
-data class Clearance(val from: V, val to: V, val distance: Float)
-
-object Fit {
-    /** An item is "outside" if a corner leaves all rooms or a wall corner pokes into it. */
-    fun isOutside(item: Item, rooms: List<Room>): Boolean {
-        if (rooms.isEmpty()) return false
-        val c = item.corners()
-        if (!c.all { q -> rooms.any { Geo.containsOrTouches(it.points, q) } }) return true
-        return rooms.any { r -> r.points.any { Geo.strictlyContains(c, it) } }
-    }
-
-    fun analyze(plan: Plan): Map<Long, ItemStatus> {
-        val corners = plan.items.associate { it.id to it.corners() }
-        return plan.items.associate { item ->
-            val mine = corners.getValue(item.id)
-            val overlaps = plan.items.filter { it.id != item.id && Geo.convexOverlap(mine, corners.getValue(it.id)) }
-                .map { it.id }.toSet()
-            item.id to ItemStatus(isOutside(item, plan.rooms), overlaps)
-        }
-    }
-
-    /** All obstacle segments (walls + other items' edges). */
-    fun obstacles(plan: Plan, excludeItem: Long): List<Pair<V, V>> {
-        val segs = ArrayList<Pair<V, V>>()
-        fun addPoly(p: List<V>) = p.indices.forEach { segs += p[it] to p[(it + 1) % p.size] }
-        plan.rooms.forEach { addPoly(it.points) }
-        plan.items.filter { it.id != excludeItem }.forEach { addPoly(it.corners()) }
-        return segs
-    }
-
-    /**
-     * Free space in front of each of the 4 sides of [item], measured perpendicular to the side
-     * from both ends and the middle of the side (the smallest gap wins).
-     */
-    fun clearances(item: Item, obstacles: List<Pair<V, V>>, max: Float = 2000f): List<Clearance> =
-        clearancesBySide(item, obstacles, max).filterNotNull()
-
-    /** Like [clearances] but always 4 entries: local +x, -x, +y, -y side (null = nothing in range). */
-    fun clearancesBySide(item: Item, obstacles: List<Pair<V, V>>, max: Float = 2000f): List<Clearance?> {
-        val hw = item.width / 2
-        val hd = item.depth / 2
-        // (outward normal in local coords, half-extent along normal, half-length of side)
-        val sides = listOf(
-            Triple(V(1f, 0f), hw, hd), Triple(V(-1f, 0f), hw, hd),
-            Triple(V(0f, 1f), hd, hw), Triple(V(0f, -1f), hd, hw),
-        )
-        return sides.map { (n, ext, half) ->
-            val dir = n.rotated(item.rotation)
-            val tangent = V(-n.y, n.x)
-            var best: Clearance? = null
-            for (s in floatArrayOf(-0.98f, 0f, 0.98f)) {
-                val origin = item.center + (n * ext + tangent * (half * s)).rotated(item.rotation)
-                for ((a, b) in obstacles) {
-                    val t = Geo.rayHit(origin, dir, a, b) ?: continue
-                    if (t > max) continue
-                    val d = t.coerceAtLeast(0f)
-                    if (best == null || d < best.distance) best = Clearance(origin, origin + dir * d, d)
-                }
-            }
-            best
-        }
-    }
-}
-
-/** Snaps [item] flush against walls / other items that are closer than [threshold] cm. */
-fun Fit.magnet(item: Item, obstacles: List<Pair<V, V>>, threshold: Float): Item {
-    val c = clearancesBySide(item, obstacles, threshold)
-    var shift = V.ZERO
-    for (pair in listOf(c[0] to c[1], c[2] to c[3])) {
-        val best = listOfNotNull(pair.first, pair.second).minByOrNull { it.distance } ?: continue
-        shift += best.to - best.from
-    }
-    return if (shift == V.ZERO) item else item.copy(center = item.center + shift)
 }

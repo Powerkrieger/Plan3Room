@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,11 +48,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import de.powerizzle.plan3room.model.Fit
 import de.powerizzle.plan3room.model.Item
+import de.powerizzle.plan3room.model.Opening
+import de.powerizzle.plan3room.model.OpeningType
 import de.powerizzle.plan3room.model.Plan
 import de.powerizzle.plan3room.model.Room
 import de.powerizzle.plan3room.model.V
 
-private enum class DialogKind { None, AddRoom, AddItem, EditRoom, EditItem, Clear }
+private enum class DialogKind { None, AddRoom, AddItem, EditRoom, EditItem, EditOpening, Clear }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,22 +64,26 @@ fun PlanScreen(store: PlanStore) {
     var snapOn by remember { mutableStateOf(true) }
     var dialog by remember { mutableStateOf(DialogKind.None) }
     var menuOpen by remember { mutableStateOf(false) }
+    var placing by remember { mutableStateOf<OpeningType?>(null) }
     val plan = store.plan
-    val status = remember(plan) { Fit.analyze(plan) }
+    val analysis = remember(plan) { Fit.analyze(plan) }
+    val status = analysis.items
     val fitPadding = with(LocalDensity.current) { 48.dp.toPx() }
 
     // Drop selections that no longer exist (e.g. after undo).
     val sel = selection
     if (sel is Selection.RoomSel && (plan.room(sel.id)?.let { (sel.vertex ?: 0) >= it.points.size } != false)) selection = Selection.None
     if (sel is Selection.ItemSel && plan.item(sel.id) == null) selection = Selection.None
+    if (sel is Selection.OpeningSel && plan.room(sel.roomId)?.opening(sel.id) == null) selection = Selection.None
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Plan3Room") },
                 actions = {
-                    TextButton(enabled = store.canUndo, onClick = store::undo) { Text("Undo") }
-                    TextButton(enabled = store.canRedo, onClick = store::redo) { Text("Redo") }
+                    FilterChip(selected = snapOn, onClick = { snapOn = !snapOn }, label = { Text("Snap") })
+                    IconButton(enabled = store.canUndo, onClick = store::undo) { Text("↶", style = MaterialTheme.typography.headlineSmall) }
+                    IconButton(enabled = store.canRedo, onClick = store::redo) { Text("↷", style = MaterialTheme.typography.headlineSmall) }
                     IconButton(onClick = { menuOpen = true }) { Icon(Icons.Default.MoreVert, "More") }
                     DropdownMenu(menuOpen, { menuOpen = false }) {
                         DropdownMenuItem(text = { Text("Fit to screen") }, onClick = { menuOpen = false; camera.fit(plan.bounds(), fitPadding) })
@@ -92,22 +100,46 @@ fun PlanScreen(store: PlanStore) {
         },
         bottomBar = {
             BottomAppBar {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { dialog = DialogKind.AddRoom }) {
-                        Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Room")
-                    }
-                    Button(onClick = { dialog = DialogKind.AddItem }) {
-                        Icon(Icons.Default.Add, null); Spacer(Modifier.width(4.dp)); Text("Object")
-                    }
-                    Spacer(Modifier.weight(1f))
-                    FilterChip(selected = snapOn, onClick = { snapOn = !snapOn }, label = { Text("Snap") })
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val pad = PaddingValues(horizontal = 6.dp)
+                    Button(onClick = { placing = null; dialog = DialogKind.AddRoom }, Modifier.weight(1f), contentPadding = pad) { Text("+ Room", maxLines = 1) }
+                    Button(onClick = { placing = null; dialog = DialogKind.AddItem }, Modifier.weight(1f), contentPadding = pad) { Text("+ Object", maxLines = 1) }
+                    FilledTonalButton(enabled = plan.rooms.isNotEmpty(), onClick = { placing = OpeningType.DOOR; selection = Selection.None },
+                        modifier = Modifier.weight(1f), contentPadding = pad) { Text("+ Door", maxLines = 1) }
+                    FilledTonalButton(enabled = plan.rooms.isNotEmpty(), onClick = { placing = OpeningType.WINDOW; selection = Selection.None },
+                        modifier = Modifier.weight(1f), contentPadding = pad) { Text("+ Window", maxLines = 1) }
                 }
             }
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            PlanCanvas(store, camera, selection, snapOn, status, { selection = it }, Modifier.fillMaxSize())
+            PlanCanvas(
+                store, camera, selection, snapOn, analysis, placing,
+                onPlace = { roomId, wall, at ->
+                    val type = placing ?: return@PlanCanvas
+                    val room = plan.room(roomId) ?: return@PlanCanvas
+                    val id = plan.nextId()
+                    val len = room.wallLength(wall)
+                    val proto = if (type == OpeningType.DOOR) Opening.door(id, wall, 0f) else Opening.window(id, wall, 0f)
+                    val width = minOf(proto.width, len)
+                    val o = proto.copy(width = width, offset = snap(at - width / 2, 1f).coerceIn(0f, len - width))
+                    store.update { p -> p.updateRoom(roomId) { it.copy(openings = it.openings + o) } }
+                    selection = Selection.OpeningSel(roomId, id)
+                    placing = null
+                },
+                onSelect = { selection = it },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            placing?.let { type ->
+                Card(Modifier.align(Alignment.TopCenter).padding(8.dp)) {
+                    Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Tap a wall to place the ${if (type == OpeningType.DOOR) "door" else "window"}", Modifier.weight(1f, fill = false))
+                        TextButton(onClick = { placing = null }) { Text("Cancel") }
+                    }
+                }
+            }
 
             if (plan.rooms.isEmpty() && plan.items.isEmpty()) {
                 Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -143,11 +175,24 @@ fun PlanScreen(store: PlanStore) {
                             onEdit = { dialog = DialogKind.EditRoom },
                             onDeleteCorner = {
                                 val v = current.vertex ?: return@RoomPanel
-                                store.update { p -> p.updateRoom(room.id) { r -> r.copy(points = r.points.filterIndexed { k, _ -> k != v }) } }
+                                store.update { p -> p.updateRoom(room.id) { r -> r.deleteCorner(v) } }
                                 selection = Selection.RoomSel(room.id)
                             },
                             onDelete = { store.update { p -> p.copy(rooms = p.rooms.filter { it.id != room.id }) }; selection = Selection.None },
                         )
+                    }
+                    is Selection.OpeningSel -> plan.room(current.roomId)?.let { room ->
+                        room.opening(current.id)?.let { o ->
+                            OpeningPanel(
+                                room, o, blocked = o.id in analysis.blockedOpenings,
+                                onChange = { f -> store.update { p -> p.updateOpening(room.id, o.id, f) } },
+                                onEdit = { dialog = DialogKind.EditOpening },
+                                onDelete = {
+                                    store.update { p -> p.updateRoom(room.id) { r -> r.copy(openings = r.openings.filter { it.id != o.id }) } }
+                                    selection = Selection.None
+                                },
+                            )
+                        }
                     }
                     Selection.None -> Unit
                 }
@@ -157,11 +202,13 @@ fun PlanScreen(store: PlanStore) {
 
     when (dialog) {
         DialogKind.None -> Unit
-        DialogKind.AddRoom -> AddRoomDialog("Room ${plan.rooms.size + 1}", { dialog = DialogKind.None }) { name, w, l ->
-            val b = plan.bounds()
-            val origin = if (b == null) V(0f, 0f) else V(b[2], b[1]) // right next to what exists
+        DialogKind.AddRoom -> AddRoomDialog("Room ${plan.rooms.size + 1}", { dialog = DialogKind.None }) { name, w, l, t, h ->
+            // Right next to the existing rooms, one wall thickness apart.
+            val rightmost = plan.rooms.maxByOrNull { r -> r.points.maxOf { it.x } }
+            val origin = if (rightmost == null) V(0f, 0f)
+            else V(rightmost.points.maxOf { it.x } + t, plan.rooms.minOf { r -> r.points.minOf { it.y } })
             val id = plan.nextId()
-            store.update { p -> p.copy(rooms = p.rooms + Room.rectangle(id, name, origin, w, l)) }
+            store.update { p -> p.copy(rooms = p.rooms + Room.rectangle(id, name, origin, w, l, t, h)) }
             selection = Selection.RoomSel(id)
             dialog = DialogKind.None
             camera.fit(store.plan.bounds(), fitPadding)
@@ -184,6 +231,12 @@ fun PlanScreen(store: PlanStore) {
         DialogKind.EditItem -> (selection as? Selection.ItemSel)?.let { plan.item(it.id) }?.let { item ->
             EditItemDialog(item, { dialog = DialogKind.None }) { i ->
                 store.update { p -> p.updateItem(item.id) { i } }
+                dialog = DialogKind.None
+            }
+        } ?: run { dialog = DialogKind.None }
+        DialogKind.EditOpening -> (selection as? Selection.OpeningSel)?.let { s -> plan.room(s.roomId)?.let { r -> r.opening(s.id)?.let { r to it } } }?.let { (room, o) ->
+            EditOpeningDialog(o, room.wallLength(o.wall), { dialog = DialogKind.None }) { edited ->
+                store.update { p -> p.updateOpening(room.id, o.id) { edited } }
                 dialog = DialogKind.None
             }
         } ?: run { dialog = DialogKind.None }
@@ -215,10 +268,15 @@ private fun ItemPanel(
                 Box(Modifier.size(14.dp).background(Color(item.color), CircleShape))
                 Spacer(Modifier.width(8.dp))
                 Text(item.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                val err = MaterialTheme.colorScheme.error
                 val (text, color) = when {
-                    status == null || status.ok -> "Fits" to Color(0xFF2E7D32)
-                    status.outside -> "Sticks out of the room" to MaterialTheme.colorScheme.error
-                    else -> "Overlaps " + status.overlaps.mapNotNull { plan.item(it)?.name }.joinToString() to MaterialTheme.colorScheme.error
+                    status == null -> "Fits" to Color(0xFF2E7D32)
+                    status.outside -> "Sticks out of the room" to err
+                    status.overlaps.isNotEmpty() -> "Overlaps " + status.overlaps.mapNotNull { plan.item(it)?.name }.joinToString() to err
+                    status.blocksDoor -> "Blocks a door" to err
+                    status.tooTall -> "Taller than the ceiling" to err
+                    status.blocksWindow -> "In front of a window" to Color(0xFFF9A825)
+                    else -> "Fits" to Color(0xFF2E7D32)
                 }
                 Text(text, color = color, style = MaterialTheme.typography.labelLarge)
             }
@@ -258,17 +316,74 @@ private fun RoomPanel(room: Room, vertex: Int?, onEdit: () -> Unit, onDeleteCorn
     }
 }
 
-/** A small two-room apartment with an L-shaped living room, to try things out. */
+@Composable
+private fun OpeningPanel(
+    room: Room,
+    o: Opening,
+    blocked: Boolean,
+    onChange: ((Opening) -> Opening) -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val isDoor = o.type == OpeningType.DOOR
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${if (isDoor) "Door" else "Window"} · ${room.name}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (blocked) Text(if (isDoor) "Blocked" else "Partly blocked",
+                    color = if (isDoor) MaterialTheme.colorScheme.error else Color(0xFFF9A825), style = MaterialTheme.typography.labelLarge)
+            }
+            Text(
+                buildString {
+                    append("${fmtCm(o.width)} × ${fmtCm(o.height)} cm")
+                    if (!isDoor) append(", sill ${fmtCm(o.sill)} cm")
+                    val rest = room.wallLength(o.wall) - o.offset - o.width
+                    append(" · wall ${o.wall + 1}, ${fmtCm(o.offset)} / ${fmtCm(rest.coerceAtLeast(0f))} cm to the corners")
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp)) {
+                if (isDoor) {
+                    TextButton(onClick = { onChange { it.copy(hingeAtStart = !it.hingeAtStart) } }) { Text("Flip hinge") }
+                    TextButton(onClick = { onChange { it.copy(swingInside = !it.swingInside) } }) { Text("Swing in/out") }
+                }
+                TextButton(onClick = onEdit) { Text("Edit") }
+                TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+}
+
+/**
+ * A small apartment to try things out: an L-shaped living room, bedroom and bath with 30 cm outer
+ * walls and 12 cm inner walls, doors and windows.
+ */
 fun examplePlan(): Plan {
-    val living = Room(1, "Living", listOf(V(0f, 0f), V(520f, 0f), V(520f, 420f), V(300f, 420f), V(300f, 300f), V(0f, 300f)))
-    val bedroom = Room.rectangle(2, "Bedroom", V(520f, 0f), 340f, 380f)
-    val bath = Room.rectangle(3, "Bath", V(0f, 300f), 300f, 200f)
+    val ext = 30f
+    val int = 12f
+    val living = Room(
+        1, "Living",
+        listOf(V(0f, 0f), V(520f, 0f), V(520f, 420f), V(312f, 420f), V(312f, 300f), V(0f, 300f)),
+        listOf(ext, int, ext, int, int, ext),
+        openings = listOf(
+            Opening.window(10, 0, 150f, 160f),
+            Opening.door(11, 1, 250f).copy(swingInside = false), // into the bedroom
+            Opening.door(12, 2, 60f, 100f),                       // entrance
+            Opening.door(13, 4, 100f, 80f).copy(swingInside = false), // into the bath
+        ),
+    )
+    val bedroom = Room.rectangle(2, "Bedroom", V(532f, 0f), 340f, 380f, ext).let { r ->
+        r.copy(thickness = listOf(ext, ext, ext, int), openings = listOf(Opening.window(14, 1, 130f, 120f)))
+    }
+    val bath = Room.rectangle(3, "Bath", V(0f, 312f), 300f, 200f, ext).let { r ->
+        r.copy(thickness = listOf(int, int, ext, ext), openings = listOf(Opening.window(15, 2, 120f, 60f).copy(sill = 120f, height = 80f)))
+    }
     return Plan(
         rooms = listOf(living, bedroom, bath),
         items = listOf(
-            Item(4, "Sofa 3-seat", 210f, 90f, 85f, V(160f, 255f), 180f, 0xFF6AA56B.toInt()),
-            Item(5, "Double bed", 160f, 200f, 45f, V(690f, 100f), 0f, 0xFF5C8DB8.toInt()),
-            Item(6, "Wardrobe", 150f, 60f, 220f, V(690f, 350f), 180f, 0xFF8D6E63.toInt()),
+            Item(4, "Sofa 3-seat", 210f, 90f, 85f, V(45f, 150f), 270f, 0xFF6AA56B.toInt()),
+            Item(5, "Double bed", 160f, 200f, 45f, V(702f, 100f), 0f, 0xFF5C8DB8.toInt()),
+            Item(6, "Wardrobe", 150f, 60f, 220f, V(702f, 350f), 180f, 0xFF8D6E63.toInt()),
             Item(7, "Dining table", 160f, 90f, 75f, V(410f, 200f), 90f, 0xFF8D6E63.toInt()),
         ),
     )
